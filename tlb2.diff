@@ -1,0 +1,288 @@
+commit e7cd05934967db0471b5079b6c174125e4986f2a
+Author: Pranathi <cs23b030@iittp.ac.in>
+Date:   Fri May 1 22:28:41 2026 +0000
+
+    tlb implemented
+
+diff --git a/code/build.linux/Makefile b/code/build.linux/Makefile
+index 3def870..773675c 100755
+--- a/code/build.linux/Makefile
++++ b/code/build.linux/Makefile
+@@ -191,7 +191,7 @@
+ # of "-DSIM_FIX" to the DEFINES.  This should be enabled by default
+ # and eventually will not require the symbol definition
+ ################################################################
+-DEFINES =  -DFILESYS_STUB -DRDATA -DSIM_FIX
++DEFINES = -DUSE_TLB -DFILESYS_STUB -DRDATA -DSIM_FIX
+ 
+ 
+ #####################################################################
+diff --git a/code/test/matmult.c b/code/test/matmult.c
+index 103db17..b6f5d18 100755
+--- a/code/test/matmult.c
++++ b/code/test/matmult.c
+@@ -33,4 +33,5 @@ int main() {
+             for (k = 0; k < Dim; k++) C[i][j] += A[i][k] * B[k][j];
+ 
+     Exit(C[Dim - 1][Dim - 1]); /* and then we're done */
++    
+ }
+diff --git a/code/threads/scheduler.cc b/code/threads/scheduler.cc
+index 1d52916..f2a0e81 100755
+--- a/code/threads/scheduler.cc
++++ b/code/threads/scheduler.cc
+@@ -22,6 +22,7 @@
+ #include "debug.h"
+ #include "scheduler.h"
+ #include "main.h"
++extern int gContextSwitches;
+ 
+ //----------------------------------------------------------------------
+ // Scheduler::Scheduler
+@@ -109,7 +110,7 @@ void Scheduler::Run(Thread *nextThread, bool finishing) {
+ 
+     oldThread->CheckOverflow();  // check if the old thread
+                                  // had an undetected stack overflow
+-
++    if(nextThread->space!=NULL) gContextSwitches++;
+     kernel->currentThread = nextThread;  // switch to the next thread
+     nextThread->setStatus(RUNNING);      // nextThread is now running
+ 
+diff --git a/code/userprog/addrspace.cc b/code/userprog/addrspace.cc
+index 8e20b42..1a1149b 100755
+--- a/code/userprog/addrspace.cc
++++ b/code/userprog/addrspace.cc
+@@ -21,7 +21,7 @@
+ #include "machine.h"
+ #include "noff.h"
+ #include "synch.h"
+-
++extern int gTLBSaveBackSwitched;
+ //----------------------------------------------------------------------
+ // SwapHeader
+ // 	Do little endian to big endian conversion on the bytes in the
+@@ -251,7 +251,11 @@ void AddrSpace::InitRegisters() {
+ //	For now, don't need to save anything!
+ //----------------------------------------------------------------------
+ 
+-void AddrSpace::SaveState() {}
++void AddrSpace::SaveState() {
++#ifdef USE_TLB
++ SaveTLBState();
++#endif
++}
+ 
+ //----------------------------------------------------------------------
+ // AddrSpace::RestoreState
+@@ -262,8 +266,14 @@ void AddrSpace::SaveState() {}
+ //----------------------------------------------------------------------
+ 
+ void AddrSpace::RestoreState() {
++    #ifdef USE_TLB
++    kernel->machine->pageTable = NULL;  // Disable page table
++    kernel->machine->pageTableSize = 0;
++    ClearTLB();  // Clear the TLB
++#else
+     kernel->machine->pageTable = pageTable;
+     kernel->machine->pageTableSize = numPages;
++#endif
+ }
+ 
+ //----------------------------------------------------------------------
+@@ -342,6 +352,41 @@ void AddrSpace::LoadPage(int vaddr){
+     }
+ }
+ 
++TranslationEntry* AddrSpace::FindPTE(int vpn){
++    if (vpn<0 || (unsigned int)vpn>=numPages){
++        return NULL;
++    }
++    if(!pageTable[vpn].valid){
++        return NULL;
++    }
++    return &pageTable[vpn];
++}
++
++void AddrSpace::SaveTLBState(){
++#ifdef USE_TLB
++  Machine* machine=kernel->machine;
++  for(int i=0;i<TLBSize;i++){
++    TranslationEntry* entry=&machine->tlb[i];
++    if(!entry->valid) continue;
++    TranslationEntry* pte=FindPTE(entry->virtualPage);
++    if (pte == NULL) continue;  
++    
++    if(entry->dirty) gTLBSaveBackSwitched++;
++    pte->use =pte->use || entry->use;
++    pte->dirty = entry->dirty || pte->dirty;
++    
++  }
++#endif
++}
++
++void AddrSpace::ClearTLB(){
++#ifdef USE_TLB
++    for(int i=0;i<TLBSize;i++){
++        kernel->machine->tlb[i].valid=FALSE;
++    }
++#endif
++}
++
+ int AddrSpace::Sbrk(int bytes){
+     int old_brk=brk;
+     int stackBottom=numPages*PageSize-UserStackSize;
+diff --git a/code/userprog/addrspace.h b/code/userprog/addrspace.h
+index f58c25e..89a1570 100755
+--- a/code/userprog/addrspace.h
++++ b/code/userprog/addrspace.h
+@@ -38,6 +38,9 @@ class AddrSpace {
+    int brk;
+    int Sbrk(int bytes);
+    void LoadPage(int vaddr);
++   TranslationEntry *FindPTE(int vpn); //retuns NULL if vpn is illegal else return &pageTable[vpn]
++   void SaveTLBState(); //copies the 'use' and 'dirty' values of the pages from the tlb to the page table.
++   void ClearTLB(); //flush the tlb (invalidating the entries)
+     // Translate virtual address _vaddr_
+     // to physical address _paddr_. _mode_
+     // is 0 for Read, 1 for Write.
+diff --git a/code/userprog/exception.cc b/code/userprog/exception.cc
+index acd6ad1..3240bae 100755
+--- a/code/userprog/exception.cc
++++ b/code/userprog/exception.cc
+@@ -48,7 +48,14 @@
+ //	"which" is the kind of exception.  The list of possible exceptions
+ //	is in machine.h.
+ //----------------------------------------------------------------------
+-
++int gTLBMissCount=0;
++int gTLBReplaceCount=0;
++int gTLBInvalidSlotsReplaceCount = 0;
++int gTLBSaveBackDirtyEvicted = 0;
++int gTLBSaveBackSwitched = 0;
++int gContextSwitches = 0;
++static int nextEvicted = 0;
++static int strategy = 0; //if 0-round robin and if 1-random
+ /**
+  * @brief Convert user string to system string
+  *
+@@ -271,6 +278,84 @@ void handle_SC_Write() {
+     return move_program_counter();
+ }
+ 
++
++
++
++
++
++static int SelectTLBEntry(){
++	//check there are any invalid entries if yes evict them
++	Machine* machine = kernel->machine;
++	for(int i=0;i<TLBSize;i++){
++		TranslationEntry* tlbEntry = &machine->tlb[i];
++		if(!tlbEntry->valid){
++			gTLBInvalidSlotsReplaceCount++;
++			return i;
++		}
++	}
++	gTLBReplaceCount++;
++	//if not found then use the nextEvicted variable
++	int toBeEvicted = nextEvicted;
++	nextEvicted = (nextEvicted + 1) % TLBSize;
++	return toBeEvicted;
++}
++
++static int SelectTLBEntryRandom(){
++	Machine* machine = kernel->machine;
++	for(int i=0;i<TLBSize;i++){
++                TranslationEntry* tlbEntry = &machine->tlb[i];
++                if(!tlbEntry->valid){
++                        gTLBInvalidSlotsReplaceCount++;
++                        return i;
++                }
++        }
++	gTLBReplaceCount++;
++	int toBeEvicted = (rand() % TLBSize);
++	return toBeEvicted;
++}
++
++static void SaveTLBEntry(AddrSpace* space, TranslationEntry* entry){
++	if(space == NULL || !entry->valid){
++		return;
++	}
++
++	TranslationEntry* pte = space->FindPTE(entry->virtualPage);
++	if(pte==NULL) return;
++	if(entry->dirty) gTLBSaveBackDirtyEvicted++;
++	pte->use = entry->use || pte->use;
++	pte->dirty = entry->dirty || pte->dirty;
++	return;
++}
++
++static int handle_tlbMiss(){
++#ifndef USE_TLB
++	return 0;
++#else
++	gTLBMissCount++;
++	int badAddr = kernel->machine->ReadRegister(BadVAddrReg);
++	int vpn = (unsigned int)badAddr / PageSize;
++
++	AddrSpace* space = kernel->currentThread->space;
++	if(space==NULL)return 0;
++
++	int evictIdx;
++	if(strategy==0){
++		evictIdx = SelectTLBEntry();
++	}else{
++		evictIdx = SelectTLBEntryRandom();
++	}
++	TranslationEntry* entryToBeEvicted = &kernel->machine->tlb[evictIdx];
++	SaveTLBEntry(space,entryToBeEvicted);
++	
++	TranslationEntry* pte = space->FindPTE(vpn);
++	if(pte==NULL || !pte->valid) return 0;
++	
++	kernel->machine->tlb[evictIdx] = *pte;
++	kernel->machine->tlb[evictIdx].valid = TRUE;
++	return 1;
++#endif
++}
++
+ /**
+  * Handle SC_Seek
+  * This method will seek the file to the given position.
+@@ -412,6 +497,9 @@ void ExceptionHandler(ExceptionType which) {
+             DEBUG(dbgSys, "Switch to system mode\n");
+             break;
+         case PageFaultException:{
++            if(handle_tlbMiss() == 1){
++    		    return;
++    	    }
+             int vaddr=kernel->machine->ReadRegister(BadVAddrReg);
+             kernel->currentThread->space->LoadPage(vaddr);
+             kernel->currentThread->space->RestoreState();
+@@ -430,6 +518,22 @@ void ExceptionHandler(ExceptionType which) {
+         case SyscallException:
+             switch (type) {
+                 case SC_Halt:
++                	cout<< "\n==== TLB Stats ====\n";
++        		    cout<< "TLB Misses               : " << gTLBMissCount << "\n";
++        		    cout<< "Invalid Slot Fills       : " << gTLBInvalidSlotsReplaceCount << "\n";
++        		    cout<< "Valid Slot Evictions     : " << gTLBReplaceCount << "\n";
++        		    cout<< "Dirty Savebacks (evict)  : " << gTLBSaveBackDirtyEvicted << "\n";
++        		    cout<< "Dirty Savebacks (switch) : " << gTLBSaveBackSwitched << "\n";
++        		    cout<< "Context Switches         : " << gContextSwitches << "\n";
++        		    cout<< "===================\n";
++                
++        		    cout<< "\n==== Nachos Stats ====\n";
++            	    cout<< "Total Ticks       : " << kernel->stats->totalTicks << "\n";
++        		    cout<< "System Ticks      : " << kernel->stats->systemTicks << "\n";
++        		    cout<< "User Ticks        : " << kernel->stats->userTicks << "\n";
++        		    cout<< "Idle Ticks        : " << kernel->stats->idleTicks << "\n";
++        		    cout<< "Num Page Faults   : " << kernel->stats->numPageFaults << "\n";
++        		    cout<< "======================\n"; 
+                     return handle_SC_Halt();
+                 case SC_Add:
+                     return handle_SC_Add();
+diff --git a/malloc.diff b/malloc.diff
+new file mode 100644
+index 0000000..e69de29

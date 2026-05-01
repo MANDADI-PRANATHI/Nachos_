@@ -1,0 +1,626 @@
+diff --git a/code/machine/translate.cc b/code/machine/translate.cc
+index 631f32e..56cb487 100755
+--- a/code/machine/translate.cc
++++ b/code/machine/translate.cc
+@@ -197,6 +197,9 @@ ExceptionType Machine::Translate(int virtAddr, int *physAddr, int size,
+ 
+     // we must have either a TLB or a page table, but not both!
+     ASSERT(tlb == NULL || pageTable == NULL);
++    if (tlb == NULL && pageTable == NULL) {
++        DEBUG('a', "TLB and PageTable are both NULL. Address translation cannot proceed.\n");
++    }
+     ASSERT(tlb != NULL || pageTable != NULL);
+ 
+     // calculate the virtual page number, and offset within the page,
+diff --git a/code/test/Makefile b/code/test/Makefile
+index 2d0e84c..93fde96 100755
+--- a/code/test/Makefile
++++ b/code/test/Makefile
+@@ -112,7 +112,7 @@ ifeq ($(hosttype),unknown)
+ PROGRAMS = unknownhost
+ else
+ # change this if you create a new test program!
+-PROGRAMS = add halt shell matmult sort segments test_syscall num_io char_io random str_io ascii bubblesort help create_file open_file readwrite exec test_sem sinhvien voinuoc main
++PROGRAMS = mallocTest add halt shell matmult sort segments test_syscall num_io char_io random str_io ascii bubblesort help create_file open_file readwrite exec test_sem sinhvien voinuoc main
+ endif
+ 
+ all: $(PROGRAMS)
+@@ -126,6 +126,17 @@ halt: halt.o start.o
+ 	$(LD) $(LDFLAGS) start.o halt.o -o halt.coff
+ 	$(COFF2NOFF) halt.coff halt
+ 
++mallocTest.o:mallocTest.c malloc.h
++	$(CC) $(CFLAGS) -c mallocTest.c
++
++malloc.o:malloc.c malloc.h
++	$(CC) $(CFLAGS) -c malloc.c
++
++mallocTest:mallocTest.o malloc.o start.o
++	$(LD) $(LDFLAGS) start.o malloc.o mallocTest.o -o mallocTest.coff
++	$(COFF2NOFF) mallocTest.coff mallocTest
++    
++
+ add.o: add.c
+ 	$(CC) $(CFLAGS) -c add.c
+ 
+diff --git a/code/test/malloc.c b/code/test/malloc.c
+new file mode 100644
+index 0000000..3b0525c
+--- /dev/null
++++ b/code/test/malloc.c
+@@ -0,0 +1,51 @@
++#include "malloc.h"
++#include "syscall.h"
++#define NULL 0
++Blk_Metadata* heapTop=NULL;
++Blk_Metadata* heapStart=NULL;
++
++void* Malloc(int bytes){
++ Blk_Metadata* block;
++ Blk_Metadata* curr;
++ int heapAddr;
++ block=NULL;
++ curr=heapStart;
++ if(bytes<=0 ) {return NULL;}
++ while(curr!=NULL){
++    if(curr->in_use==0 && curr->blk_size>=bytes){
++        curr->in_use=1;
++        return (void*)(curr+1);
++    }
++    curr=curr->n_blk;
++ }
++ heapAddr=Sbrk(bytes+sizeof(Blk_Metadata));
++ if(heapAddr==-1){
++    return NULL;
++ }
++ block=(Blk_Metadata*)heapAddr;
++ block->blk_size=bytes;
++ block->in_use=1;
++ block->p_blk=heapTop;
++ block->n_blk=NULL;
++
++ if(heapTop!=NULL){
++    heapTop->n_blk=block;
++ }
++ if(heapStart==NULL){
++    heapStart=block;
++ }
++ heapTop=block;
++
++ return (void*)(block+1);
++
++
++}
++
++void Free(void* ptr){
++    Blk_Metadata* block;
++    if(ptr==NULL){
++        return;
++    }
++    block=(Blk_Metadata*)((char*)ptr-sizeof(Blk_Metadata));
++    block->in_use=0;
++}
+diff --git a/code/test/malloc.h b/code/test/malloc.h
+new file mode 100644
+index 0000000..88b3088
+--- /dev/null
++++ b/code/test/malloc.h
+@@ -0,0 +1,13 @@
++#ifndef  MALLOC_H
++#define MALLOC_H
++
++typedef struct Blk_Metadata{
++    int blk_size;
++    int in_use;
++    struct Blk_Metadata* p_blk;
++    struct Blk_Metadata* n_blk;
++} Blk_Metadata;
++
++void* Malloc(int bytes);
++void Free(void* ptr);
++#endif
+\ No newline at end of file
+diff --git a/code/test/mallocTest.c b/code/test/mallocTest.c
+new file mode 100644
+index 0000000..90fe1eb
+--- /dev/null
++++ b/code/test/mallocTest.c
+@@ -0,0 +1,35 @@
++#include "malloc.h"
++#include "syscall.h"
++
++int main(){
++    // void* ptr1;
++    // void* ptr2;
++    // void* ptr3;
++    // ptr1=Malloc(100);
++    // ptr2=Malloc(100);
++    // Free(ptr1);
++    // ptr3=Malloc(100);
++    // if(ptr1==ptr3){
++    //     PrintString("Memory resued successfully\n");
++    // }
++    // else{
++    //     PrintString("Memory resuse failed\n");
++    // }
++    // return 0;
++    int *a, *b;
++
++    a = (int*)Malloc(100);
++    *a = 10;
++
++    PrintNum(*a);   // 10
++
++    Free(a);
++
++    b = (int*)Malloc(100);
++    *b = 20;
++
++    PrintNum(*b);   // should print 20
++
++    Halt();
++    return 0;
++}
+\ No newline at end of file
+diff --git a/code/test/start.S b/code/test/start.S
+new file mode 100755
+index 0000000..c111d4b
+--- /dev/null
++++ b/code/test/start.S
+@@ -0,0 +1,290 @@
++/* Start.s
++ *	Assembly language assist for user programs running on top of Nachos.
++ *
++ *	Since we don't want to pull in the entire C library, we define
++ *	what we need for a user program here, namely Start and the system
++ *	calls.
++ */
++
++#define IN_ASM
++#include "syscall.h"
++
++        .text
++        .align  2
++
++/* -------------------------------------------------------------
++ * __start
++ *	Initialize running a C program, by calling "main".
++ *
++ * 	NOTE: This has to be first, so that it gets loaded at location 0.
++ *	The Nachos kernel always starts a program by jumping to location 0.
++ * -------------------------------------------------------------
++ */
++
++	.globl __start
++	.ent	__start
++__start:
++	jal	main
++	move	$4,$0
++	jal	Exit	 /* if we return from main, exit(0) */
++	.end __start
++
++/* -------------------------------------------------------------
++ * System call stubs:
++ *	Assembly language assist to make system calls to the Nachos kernel.
++ *	There is one stub per system call, that places the code for the
++ *	system call into register r2, and leaves the arguments to the
++ *	system call alone (in other words, arg1 is in r4, arg2 is
++ *	in r5, arg3 is in r6, arg4 is in r7)
++ *
++ * 	The return value is in r2. This follows the standard C calling
++ * 	convention on the MIPS.
++ * -------------------------------------------------------------
++ */
++
++	.globl Halt
++	.ent	Halt
++Halt:
++	addiu $2,$0,SC_Halt
++	syscall
++	j	$31
++	.end Halt
++
++	.globl Add
++	.ent	Add
++Add:
++	addiu $2,$0,SC_Add
++	syscall
++	j 	$31
++	.end Add
++
++	.globl Sbrk
++	.ent	Sbrk
++Sbrk:
++	addiu $2,$0,SC_Sbrk
++	syscall
++	j 	$31
++	.end Sbrk
++
++	.globl Exit
++	.ent	Exit
++Exit:
++	addiu $2,$0,SC_Exit
++	syscall
++	j	$31
++	.end Exit
++
++	.globl Exec
++	.ent	Exec
++Exec:
++	addiu $2,$0,SC_Exec
++	syscall
++	j	$31
++	.end Exec
++
++	.globl ExecV
++	.ent	ExecV
++ExecV:
++	addiu $2,$0,SC_ExecV
++	syscall
++	j	$31
++	.end ExecV
++
++	.globl Join
++	.ent	Join
++Join:
++	addiu $2,$0,SC_Join
++	syscall
++	j	$31
++	.end Join
++
++	.globl Create
++	.ent	Create
++Create:
++	addiu $2,$0,SC_Create
++	syscall
++	j	$31
++	.end Create
++
++	.globl Remove
++	.ent	Remove
++Remove:
++	addiu $2,$0,SC_Remove
++	syscall
++	j	$31
++	.end Remove
++
++	.globl Open
++	.ent	Open
++Open:
++	addiu $2,$0,SC_Open
++	syscall
++	j	$31
++	.end Open
++
++	.globl Read
++	.ent	Read
++Read:
++	addiu $2,$0,SC_Read
++	syscall
++	j	$31
++	.end Read
++
++	.globl Write
++	.ent	Write
++Write:
++	addiu $2,$0,SC_Write
++	syscall
++	j	$31
++	.end Write
++
++	.globl Close
++	.ent	Close
++Close:
++	addiu $2,$0,SC_Close
++	syscall
++	j	$31
++	.end Close
++
++	.globl Seek
++	.ent	Seek
++Seek:
++	addiu $2,$0,SC_Seek
++	syscall
++	j	$31
++	.end Seek
++
++        .globl ThreadFork
++        .ent    ThreadFork
++ThreadFork:
++        addiu $2,$0,SC_ThreadFork
++        syscall
++        j       $31
++        .end ThreadFork
++
++        .globl ThreadYield
++        .ent    ThreadYield
++ThreadYield:
++        addiu $2,$0,SC_ThreadYield
++        syscall
++        j       $31
++        .end ThreadYield
++
++	.globl ThreadExit
++	.ent    ThreadExit
++ThreadExit:
++	addiu $2, $0, SC_ThreadExit
++	syscall
++	j 	$31
++	.end ThreadExit
++
++	.globl ThreadJoin
++	.ent    ThreadJoin
++ThreadJoin:
++	addiu $2, $0, SC_ThreadJoin
++	syscall
++	j 	$31
++	.end ThreadJoin
++
++	.globl ReadNum
++	.ent	ReadNum
++ReadNum:
++	addiu $2,$0,SC_ReadNum
++	syscall
++	j	$31
++	.end ReadNum
++
++	.globl PrintNum
++	.ent	PrintNum
++PrintNum:
++	addiu $2,$0,SC_PrintNum
++	syscall
++	j	$31
++	.end PrintNum
++
++	.globl ReadChar
++	.ent	ReadChar
++ReadChar:
++	addiu $2,$0,SC_ReadChar
++	syscall
++	j	$31
++	.end ReadChar
++
++	.globl PrintChar
++	.ent	PrintChar
++PrintChar:
++	addiu $2,$0,SC_PrintChar
++	syscall
++	j	$31
++	.end PrintChar
++
++	.globl RandomNum
++	.ent	RandomNum
++RandomNum:
++	addiu $2,$0,SC_RandomNum
++	syscall
++	j	$31
++	.end RandomNum
++
++	.globl ReadString
++	.ent ReadString
++ReadString:
++	addiu $2,$0,SC_ReadString
++	syscall
++	j	$31
++	.end ReadString
++
++	.globl PrintString
++	.ent PrintString
++PrintString:
++	addiu $2,$0,SC_PrintString
++	syscall
++	j	$31
++	.end PrintString
++
++	.globl CreateFile
++	.ent	CreateFile
++CreateFile:
++	addiu $2,$0,SC_CreateFile
++	syscall
++	j	$31
++	.end CreateFile
++
++	.globl CreateSemaphore
++	.ent	CreateSemaphore
++CreateSemaphore:
++	addiu $2,$0,SC_CreateSemaphore
++	syscall
++	j	$31
++	.end CreateSemaphore
++
++	.globl Wait
++	.ent	Wait
++Wait:
++	addiu $2,$0,SC_Wait
++	syscall
++	j	$31
++	.end Wait
++
++	.globl Signal
++	.ent	Signal
++Signal:
++	addiu $2,$0,SC_Signal
++	syscall
++	j	$31
++	.end Signal
++
++	.globl GetPid
++	.ent	GetPid
++GetPid:
++	addiu $2,$0,SC_GetPid
++	syscall
++	j	$31
++	.end GetPid
++
++/* dummy function to keep gcc happy */
++        .globl  __main
++        .ent    __main
++__main:
++        j       $31
++        .end    __main
+diff --git a/code/userprog/addrspace.cc b/code/userprog/addrspace.cc
+index b21a5c6..8e20b42 100755
+--- a/code/userprog/addrspace.cc
++++ b/code/userprog/addrspace.cc
+@@ -112,7 +112,7 @@ AddrSpace::AddrSpace(char *fileName) {
+     int lastCodePageSize, lastDataPageSize, firstDataPageSize,
+         tempDataSize;  // kích thước ghi vào trang cuối Code, initData, và trang
+                        // đầu của initData
+-
++    
+     if (executable == NULL) {
+         DEBUG(dbgFile, "\n Error opening file.");
+         return;
+@@ -123,11 +123,11 @@ AddrSpace::AddrSpace(char *fileName) {
+         (WordToHost(noffH.noffMagic) == NOFFMAGIC))
+         SwapHeader(&noffH);
+         this->noffH=noffH;
++    brk=divRoundUp(noffH.code.size+noffH.initData.size+noffH.uninitData.size,PageSize)*PageSize;
+     ASSERT(noffH.noffMagic == NOFFMAGIC);
+     kernel->addrLock->P();
+     // how big is address space?
+-    size = noffH.code.size + noffH.initData.size + noffH.uninitData.size +
+-           UserStackSize;  // we need to increase the size
++    size = noffH.code.size + noffH.initData.size + noffH.uninitData.size +UserStackSize+UserHeapSize;  // we need to increase the size
+                            // to leave room for the stack
+     numPages = divRoundUp(size, PageSize);
+     size = numPages * PageSize;
+@@ -318,38 +318,36 @@ ExceptionType AddrSpace::Translate(unsigned int vaddr, unsigned int *paddr,
+ }
+ 
+ void AddrSpace::LoadPage(int vaddr){
+-    int vpn=vaddr /PageSize;
+-    ASSERT(vpn>=0 && vpn<numPages);
+-    if(pageTable[vpn].valid==TRUE){
+-        return;
++    int vpn = (vaddr) / PageSize;
++    int sth = vpn*PageSize;
++    int page = kernel->gPhysPageBitMap->FindAndSet();
++    printf("Load page: vpn %d, page %d\n", vpn, page);
++    pageTable[vpn].physicalPage = page;
++    pageTable[vpn].valid = TRUE;
++    bzero(&(kernel->machine
++                    ->mainMemory[pageTable[vpn].physicalPage * PageSize]),
++              PageSize);
++    if (sth >= noffH.code.virtualAddr &&
++        sth < noffH.code.virtualAddr + noffH.code.size) {
++        int offset = sth - noffH.code.virtualAddr;
++        executable->ReadAt(
++            &(kernel->machine->mainMemory[pageTable[vpn].physicalPage * PageSize]),
++            PageSize, noffH.code.inFileAddr + offset);
++    } else if (sth >= noffH.initData.virtualAddr &&
++               sth < noffH.initData.virtualAddr + noffH.initData.size) {
++        int offset = sth - noffH.initData.virtualAddr;
++        executable->ReadAt(
++            &(kernel->machine->mainMemory[pageTable[vpn].physicalPage * PageSize]),
++            PageSize, noffH.initData.inFileAddr + offset);                          
+     }
+-    int frame=kernel->gPhysPageBitMap->FindAndSet();
+-    ASSERT(frame!=-1)
+-    pageTable[vpn].physicalPage=frame;
+-    pageTable[vpn].valid=TRUE;
+-    int phyAddr=frame*PageSize;
+-    bzero(&(kernel->machine->mainMemory[phyAddr]),PageSize);
+-
+-    int codeStartVpn=noffH.code.virtualAddr/PageSize;
+-    int codeEndVpn=(noffH.code.virtualAddr+noffH.code.size-1)/PageSize;
+-    int dataStartVPN = noffH.initData.virtualAddr / PageSize;
+-    int dataEndVPN =
+-        (noffH.initData.virtualAddr + noffH.initData.size - 1) / PageSize;
+-
+-    if (vpn>=codeStartVpn && vpn <codeEndVpn){
+-        int offset=vpn-codeStartVpn;
+-        executable->ReadAt(&(kernel->machine->mainMemory[phyAddr]),PageSize,noffH.code.inFileAddr+offset*PageSize);
+ }
+ 
+-else if (vpn >= dataStartVPN && vpn <= dataEndVPN) {
+-
+-    int offsetPages = vpn - dataStartVPN;
+-
+-    executable->ReadAt(
+-        &(kernel->machine->mainMemory[phyAddr]),
+-        PageSize,
+-        noffH.initData.inFileAddr + offsetPages * PageSize
+-    );
+-}
+-printf("Page fault handled: VPN %d -> Frame %d\n", vpn, frame);
++int AddrSpace::Sbrk(int bytes){
++    int old_brk=brk;
++    int stackBottom=numPages*PageSize-UserStackSize;
++    if(old_brk+bytes>stackBottom){
++       return -1;
++    }
++    brk+=bytes;
++    return old_brk;
+ }
+\ No newline at end of file
+diff --git a/code/userprog/addrspace.h b/code/userprog/addrspace.h
+index 0d9ac24..f58c25e 100755
+--- a/code/userprog/addrspace.h
++++ b/code/userprog/addrspace.h
+@@ -17,7 +17,7 @@
+ #include "filesys.h"
+ 
+ #define UserStackSize 1024  // increase this as necessary!
+-
++#define UserHeapSize 4096 
+ class AddrSpace {
+    public:
+     AddrSpace();                // Create an address space.
+@@ -35,6 +35,8 @@ class AddrSpace {
+     NoffHeader noffH;
+     TranslationEntry *pageTable;  // Assume linear page table translation
+                                   // for now!
++   int brk;
++   int Sbrk(int bytes);
+    void LoadPage(int vaddr);
+     // Translate virtual address _vaddr_
+     // to physical address _paddr_. _mode_
+diff --git a/code/userprog/exception.cc b/code/userprog/exception.cc
+index 808d89b..acd6ad1 100755
+--- a/code/userprog/exception.cc
++++ b/code/userprog/exception.cc
+@@ -389,6 +389,13 @@ void handle_SC_Signal() {
+     return move_program_counter();
+ }
+ 
++void handle_SC_Sbrk(){
++    int bytes=kernel->machine->ReadRegister(4);
++    int userVAddr=kernel->currentThread->space->Sbrk(bytes);
++    kernel->machine->WriteRegister(2,userVAddr);
++    return move_program_counter();
++}
++
+ void handle_SC_GetPid() {
+     kernel->machine->WriteRegister(2, SysGetPid());
+     return move_program_counter();
+@@ -426,6 +433,8 @@ void ExceptionHandler(ExceptionType which) {
+                     return handle_SC_Halt();
+                 case SC_Add:
+                     return handle_SC_Add();
++                case SC_Sbrk:
++                    return handle_SC_Sbrk();
+                 case SC_ReadNum:
+                     return handle_SC_ReadNum();
+                 case SC_PrintNum:
+diff --git a/code/userprog/syscall.h b/code/userprog/syscall.h
+index 0865b05..6c2aeb2 100755
+--- a/code/userprog/syscall.h
++++ b/code/userprog/syscall.h
+@@ -48,6 +48,7 @@
+ #define SC_Wait 52
+ #define SC_Signal 53
+ #define SC_GetPid 54
++#define SC_Sbrk 55   // choose next free number
+ 
+ #ifndef IN_ASM
+ 
+@@ -77,7 +78,7 @@ void PrintNum(int num);
+ char ReadChar();
+ 
+ void PrintChar(char character);
+-
++int Sbrk(int bytes);
+ int RandomNum();
+ 
+ void ReadString(char *buffer, int length);
