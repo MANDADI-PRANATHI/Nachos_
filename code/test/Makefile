@@ -112,7 +112,7 @@ ifeq ($(hosttype),unknown)
 PROGRAMS = unknownhost
 else
 # change this if you create a new test program!
-PROGRAMS = add halt shell matmult sort segments test_syscall num_io char_io random str_io ascii bubblesort help create_file open_file readwrite exec test_sem sinhvien voinuoc main
+PROGRAMS = mallocTest add halt shell matmult sort segments test_syscall num_io char_io random str_io ascii bubblesort help create_file open_file readwrite exec test_sem sinhvien voinuoc main
 endif
 
 all: $(PROGRAMS)
@@ -125,6 +125,17 @@ halt.o: halt.c
 halt: halt.o start.o
 	$(LD) $(LDFLAGS) start.o halt.o -o halt.coff
 	$(COFF2NOFF) halt.coff halt
+
+mallocTest.o:mallocTest.c malloc.h
+	$(CC) $(CFLAGS) -c mallocTest.c
+
+malloc.o:malloc.c malloc.h
+	$(CC) $(CFLAGS) -c malloc.c
+
+mallocTest:mallocTest.o malloc.o start.o
+	$(LD) $(LDFLAGS) start.o malloc.o mallocTest.o -o mallocTest.coff
+	$(COFF2NOFF) mallocTest.coff mallocTest
+    
 
 add.o: add.c
 	$(CC) $(CFLAGS) -c add.c

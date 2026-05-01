@@ -112,7 +112,7 @@ AddrSpace::AddrSpace(char *fileName) {
     int lastCodePageSize, lastDataPageSize, firstDataPageSize,
         tempDataSize;  // kích thước ghi vào trang cuối Code, initData, và trang
                        // đầu của initData
-
+    
     if (executable == NULL) {
         DEBUG(dbgFile, "\n Error opening file.");
         return;
@@ -123,11 +123,11 @@ AddrSpace::AddrSpace(char *fileName) {
         (WordToHost(noffH.noffMagic) == NOFFMAGIC))
         SwapHeader(&noffH);
         this->noffH=noffH;
+    brk=divRoundUp(noffH.code.size+noffH.initData.size+noffH.uninitData.size,PageSize)*PageSize;
     ASSERT(noffH.noffMagic == NOFFMAGIC);
     kernel->addrLock->P();
     // how big is address space?
-    size = noffH.code.size + noffH.initData.size + noffH.uninitData.size +
-           UserStackSize;  // we need to increase the size
+    size = noffH.code.size + noffH.initData.size + noffH.uninitData.size +UserStackSize+UserHeapSize;  // we need to increase the size
                            // to leave room for the stack
     numPages = divRoundUp(size, PageSize);
     size = numPages * PageSize;
@@ -318,38 +318,36 @@ ExceptionType AddrSpace::Translate(unsigned int vaddr, unsigned int *paddr,
 }
 
 void AddrSpace::LoadPage(int vaddr){
-    int vpn=vaddr /PageSize;
-    ASSERT(vpn>=0 && vpn<numPages);
-    if(pageTable[vpn].valid==TRUE){
-        return;
+    int vpn = (vaddr) / PageSize;
+    int sth = vpn*PageSize;
+    int page = kernel->gPhysPageBitMap->FindAndSet();
+    printf("Load page: vpn %d, page %d\n", vpn, page);
+    pageTable[vpn].physicalPage = page;
+    pageTable[vpn].valid = TRUE;
+    bzero(&(kernel->machine
+                    ->mainMemory[pageTable[vpn].physicalPage * PageSize]),
+              PageSize);
+    if (sth >= noffH.code.virtualAddr &&
+        sth < noffH.code.virtualAddr + noffH.code.size) {
+        int offset = sth - noffH.code.virtualAddr;
+        executable->ReadAt(
+            &(kernel->machine->mainMemory[pageTable[vpn].physicalPage * PageSize]),
+            PageSize, noffH.code.inFileAddr + offset);
+    } else if (sth >= noffH.initData.virtualAddr &&
+               sth < noffH.initData.virtualAddr + noffH.initData.size) {
+        int offset = sth - noffH.initData.virtualAddr;
+        executable->ReadAt(
+            &(kernel->machine->mainMemory[pageTable[vpn].physicalPage * PageSize]),
+            PageSize, noffH.initData.inFileAddr + offset);                          
     }
-    int frame=kernel->gPhysPageBitMap->FindAndSet();
-    ASSERT(frame!=-1)
-    pageTable[vpn].physicalPage=frame;
-    pageTable[vpn].valid=TRUE;
-    int phyAddr=frame*PageSize;
-    bzero(&(kernel->machine->mainMemory[phyAddr]),PageSize);
-
-    int codeStartVpn=noffH.code.virtualAddr/PageSize;
-    int codeEndVpn=(noffH.code.virtualAddr+noffH.code.size-1)/PageSize;
-    int dataStartVPN = noffH.initData.virtualAddr / PageSize;
-    int dataEndVPN =
-        (noffH.initData.virtualAddr + noffH.initData.size - 1) / PageSize;
-
-    if (vpn>=codeStartVpn && vpn <codeEndVpn){
-        int offset=vpn-codeStartVpn;
-        executable->ReadAt(&(kernel->machine->mainMemory[phyAddr]),PageSize,noffH.code.inFileAddr+offset*PageSize);
 }
 
-else if (vpn >= dataStartVPN && vpn <= dataEndVPN) {
-
-    int offsetPages = vpn - dataStartVPN;
-
-    executable->ReadAt(
-        &(kernel->machine->mainMemory[phyAddr]),
-        PageSize,
-        noffH.initData.inFileAddr + offsetPages * PageSize
-    );
-}
-printf("Page fault handled: VPN %d -> Frame %d\n", vpn, frame);
+int AddrSpace::Sbrk(int bytes){
+    int old_brk=brk;
+    int stackBottom=numPages*PageSize-UserStackSize;
+    if(old_brk+bytes>stackBottom){
+       return -1;
+    }
+    brk+=bytes;
+    return old_brk;
 }

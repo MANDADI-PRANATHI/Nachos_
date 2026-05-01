@@ -17,7 +17,7 @@
 #include "filesys.h"
 
 #define UserStackSize 1024  // increase this as necessary!
-
+#define UserHeapSize 4096 
 class AddrSpace {
    public:
     AddrSpace();                // Create an address space.
@@ -35,6 +35,8 @@ class AddrSpace {
     NoffHeader noffH;
     TranslationEntry *pageTable;  // Assume linear page table translation
                                   // for now!
+   int brk;
+   int Sbrk(int bytes);
    void LoadPage(int vaddr);
     // Translate virtual address _vaddr_
     // to physical address _paddr_. _mode_

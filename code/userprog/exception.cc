@@ -389,6 +389,13 @@ void handle_SC_Signal() {
     return move_program_counter();
 }
 
+void handle_SC_Sbrk(){
+    int bytes=kernel->machine->ReadRegister(4);
+    int userVAddr=kernel->currentThread->space->Sbrk(bytes);
+    kernel->machine->WriteRegister(2,userVAddr);
+    return move_program_counter();
+}
+
 void handle_SC_GetPid() {
     kernel->machine->WriteRegister(2, SysGetPid());
     return move_program_counter();
@@ -426,6 +433,8 @@ void ExceptionHandler(ExceptionType which) {
                     return handle_SC_Halt();
                 case SC_Add:
                     return handle_SC_Add();
+                case SC_Sbrk:
+                    return handle_SC_Sbrk();
                 case SC_ReadNum:
                     return handle_SC_ReadNum();
                 case SC_PrintNum:

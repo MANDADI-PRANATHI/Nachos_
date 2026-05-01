@@ -48,6 +48,7 @@
 #define SC_Wait 52
 #define SC_Signal 53
 #define SC_GetPid 54
+#define SC_Sbrk 55   // choose next free number
 
 #ifndef IN_ASM
 
@@ -77,7 +78,7 @@ void PrintNum(int num);
 char ReadChar();
 
 void PrintChar(char character);
-
+int Sbrk(int bytes);
 int RandomNum();
 
 void ReadString(char *buffer, int length);

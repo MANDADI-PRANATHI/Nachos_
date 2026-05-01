@@ -197,6 +197,9 @@ ExceptionType Machine::Translate(int virtAddr, int *physAddr, int size,
 
     // we must have either a TLB or a page table, but not both!
     ASSERT(tlb == NULL || pageTable == NULL);
+    if (tlb == NULL && pageTable == NULL) {
+        DEBUG('a', "TLB and PageTable are both NULL. Address translation cannot proceed.\n");
+    }
     ASSERT(tlb != NULL || pageTable != NULL);
 
     // calculate the virtual page number, and offset within the page,
