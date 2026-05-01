@@ -38,6 +38,9 @@ class AddrSpace {
    int brk;
    int Sbrk(int bytes);
    void LoadPage(int vaddr);
+   TranslationEntry *FindPTE(int vpn); //retuns NULL if vpn is illegal else return &pageTable[vpn]
+   void SaveTLBState(); //copies the 'use' and 'dirty' values of the pages from the tlb to the page table.
+   void ClearTLB(); //flush the tlb (invalidating the entries)
     // Translate virtual address _vaddr_
     // to physical address _paddr_. _mode_
     // is 0 for Read, 1 for Write.

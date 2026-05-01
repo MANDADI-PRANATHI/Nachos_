@@ -21,7 +21,7 @@
 #include "machine.h"
 #include "noff.h"
 #include "synch.h"
-
+extern int gTLBSaveBackSwitched;
 //----------------------------------------------------------------------
 // SwapHeader
 // 	Do little endian to big endian conversion on the bytes in the
@@ -251,7 +251,11 @@ void AddrSpace::InitRegisters() {
 //	For now, don't need to save anything!
 //----------------------------------------------------------------------
 
-void AddrSpace::SaveState() {}
+void AddrSpace::SaveState() {
+#ifdef USE_TLB
+ SaveTLBState();
+#endif
+}
 
 //----------------------------------------------------------------------
 // AddrSpace::RestoreState
@@ -262,8 +266,14 @@ void AddrSpace::SaveState() {}
 //----------------------------------------------------------------------
 
 void AddrSpace::RestoreState() {
+    #ifdef USE_TLB
+    kernel->machine->pageTable = NULL;  // Disable page table
+    kernel->machine->pageTableSize = 0;
+    ClearTLB();  // Clear the TLB
+#else
     kernel->machine->pageTable = pageTable;
     kernel->machine->pageTableSize = numPages;
+#endif
 }
 
 //----------------------------------------------------------------------
@@ -340,6 +350,41 @@ void AddrSpace::LoadPage(int vaddr){
             &(kernel->machine->mainMemory[pageTable[vpn].physicalPage * PageSize]),
             PageSize, noffH.initData.inFileAddr + offset);                          
     }
+}
+
+TranslationEntry* AddrSpace::FindPTE(int vpn){
+    if (vpn<0 || (unsigned int)vpn>=numPages){
+        return NULL;
+    }
+    if(!pageTable[vpn].valid){
+        return NULL;
+    }
+    return &pageTable[vpn];
+}
+
+void AddrSpace::SaveTLBState(){
+#ifdef USE_TLB
+  Machine* machine=kernel->machine;
+  for(int i=0;i<TLBSize;i++){
+    TranslationEntry* entry=&machine->tlb[i];
+    if(!entry->valid) continue;
+    TranslationEntry* pte=FindPTE(entry->virtualPage);
+    if (pte == NULL) continue;  
+    
+    if(entry->dirty) gTLBSaveBackSwitched++;
+    pte->use =pte->use || entry->use;
+    pte->dirty = entry->dirty || pte->dirty;
+    
+  }
+#endif
+}
+
+void AddrSpace::ClearTLB(){
+#ifdef USE_TLB
+    for(int i=0;i<TLBSize;i++){
+        kernel->machine->tlb[i].valid=FALSE;
+    }
+#endif
 }
 
 int AddrSpace::Sbrk(int bytes){

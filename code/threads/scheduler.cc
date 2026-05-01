@@ -22,6 +22,7 @@
 #include "debug.h"
 #include "scheduler.h"
 #include "main.h"
+extern int gContextSwitches;
 
 //----------------------------------------------------------------------
 // Scheduler::Scheduler
@@ -109,7 +110,7 @@ void Scheduler::Run(Thread *nextThread, bool finishing) {
 
     oldThread->CheckOverflow();  // check if the old thread
                                  // had an undetected stack overflow
-
+    if(nextThread->space!=NULL) gContextSwitches++;
     kernel->currentThread = nextThread;  // switch to the next thread
     nextThread->setStatus(RUNNING);      // nextThread is now running
 
